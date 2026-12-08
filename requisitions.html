@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>請購單作業｜自行車零件廠 ERP</title>
+<link rel="stylesheet" href="style.css">
+<!--
+=====================================================================
+  請購單作業（requisitions.html）
+  ---------------------------------------------------------------
+  集合名稱：requisitions｜文件編號：請購單號（例如 PR-20261208-001）
+  欄位：prNo 請購單號、reqDate 請購日期、needDate 需求日期、dept 請購部門、
+        requesterName 申請人姓名、requesterEmail 申請人信箱、reason 請購事由、
+        items 請購明細陣列、totalAmount 預估總金額、status 狀態（pending/approved/rejected）、
+        reviewedBy 審核人、reviewNote 審核備註
+  權限：所有已核准員工皆可進來新增與查看；admin 與 warehouse 可審核與刪除
+=====================================================================
+-->
+<style>
+  .sum { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .sum button { margin: 0; text-align: left; background: var(--card); color: var(--dark); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  .sum button b { display: block; font-size: 24px; color: var(--teal); }
+  .sum button.on { border: 2px solid var(--teal); background: var(--mint); }
+  .inline { display: flex; gap: 8px; align-items: flex-end; }
+  .inline input { flex: 1; }
+  .inline button { margin: 0; white-space: nowrap; }
+  td.num, th.num { text-align: right; }
+  .tag { font-size: 13px; padding: 2px 8px; border-radius: 6px; display: inline-block; }
+  .tag.pending { background: var(--warnbg); color: var(--warn); }
+  .tag.approved { background: var(--mint); color: var(--teal); }
+  .tag.rejected { background: #FEE2E2; color: #B91C1C; }
+  .tools { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+  .tools > div { min-width: 170px; }
+  .muted { color: #5B6475; font-size: 14px; }
+  .item-box { background: #F8FAFC; border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin: 14px 0; }
+  .item-box h3 { margin: 0 0 10px; font-size: 16px; }
+  .items-table input, .items-table select { margin: 0; padding: 6px 8px; font-size: 14px; }
+  .detail-list { margin: 4px 0 0; padding-left: 18px; font-size: 13px; color: #374151; }
+</style>
+</head>
+<body class="loading">
+<header id="appHeader"></header>
+<main>
+
+  <!-- ===== 狀態統計卡片 ===== -->
+  <div id="summary" class="sum"></div>
+
+  <!-- ===== 新增／修改請購單表單 ===== -->
+  <section class="card">
+    <h2 id="formTitle">新增請購單</h2>
+    <div class="row">
+      <div>
+        <label for="fPrNo">請購單號 *</label>
+        <div class="inline">
+          <input id="fPrNo" placeholder="例如 PR-20261208-001">
+          <button id="btnAutoNo" class="secondary" type="button">自動單號</button>
+        </div>
+      </div>
+      <div><label for="fDept">請購部門 *</label>
+        <select id="fDept">
+          <option value="生管部">生管部</option>
+          <option value="倉管部">倉管部</option>
+          <option value="業務部">業務部</option>
+          <option value="研發部">研發部</option>
+          <option value="管理部">管理部</option>
+        </select>
+      </div>
+      <div><label for="fReqDate">請購日期 *</label><input id="fReqDate" type="date"></div>
+      <div><label for="fNeedDate">需求日期 *</label><input id="fNeedDate" type="date"></div>
+    </div>
+
+    <label for="fReason">請購事由／用途說明 *</label>
+    <input id="fReason" placeholder="例如：安全庫存不足補貨、急單生產備料">
+
+    <!-- 請購明細區塊 -->
+    <div class="item-box">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+        <h3>請購品項明細（選取料號可自動帶入產品主檔資料）</h3>
+        <button id="btnAddItem" class="secondary small" type="button">+ 新增一列品項</button>
+      </div>
+      <datalist id="productOptions"></datalist>
+      <div class="table-wrap">
+        <table class="items-table">
+          <thead>
+            <tr>
+              <th style="width:140px;">料號（選填）</th>
+              <th>品名 *</th>
+              <th>規格／材質</th>
+              <th style="width:85px;">單位</th>
+              <th class="num" style="width:95px;">請購數量 *</th>
+              <th class="num" style="width:110px;">預估單價</th>
+              <th class="num" style="width:110px;">小計</th>
+              <th style="width:60px;"></th>
+            </tr>
+          </thead>
+          <tbody id="itemRows"></tbody>
+        </table>
+      </div>
+      <p id="totalDisplay" style="text-align:right; font-weight:700; margin:10px 0 0;">預估總金額：0 元</p>
+    </div>
+
+    <button id="btnSave">送出請購單</button>
+    <button id="btnCancel" class="secondary hidden" type="button">取消修改</button>
+    <div id="formMsg" class="msg"></div>
+  </section>
+
+  <!-- ===== 請購單清單 ===== -->
+  <section class="card">
+    <h2>請購單清單</h2>
+    <div class="tools">
+      <div>
+        <label for="qStatus">簽核狀態</label>
+        <select id="qStatus">
+          <option value="">全部狀態</option>
+          <option value="pending">待審核</option>
+          <option value="approved">已核准</option>
+          <option value="rejected">已退回</option>
+        </select>
+      </div>
+      <div>
+        <label for="qDept">請購部門</label>
+        <select id="qDept">
+          <option value="">全部部門</option>
+          <option value="生管部">生管部</option>
+          <option value="倉管部">倉管部</option>
+          <option value="業務部">業務部</option>
+          <option value="研發部">研發部</option>
+          <option value="管理部">管理部</option>
+        </select>
+      </div>
+      <div style="flex:1"><label for="qText">搜尋（單號、申請人、事由、品名）</label><input id="qText" placeholder="輸入關鍵字"></div>
+      <div><button id="btnCsv" class="secondary" type="button">匯出 CSV</button></div>
+    </div>
+    <p id="count" class="muted"></p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>請購單號</th>
+            <th>請購日期</th>
+            <th>需求日期</th>
+            <th>部門／申請人</th>
+            <th>請購事由與品項明細</th>
+            <th class="num">預估總額</th>
+            <th>狀態</th>
+            <th>操作／審核</th>
+          </tr>
+        </thead>
+        <tbody id="list"></tbody>
+      </table>
+    </div>
+    <div id="listMsg" class="msg"></div>
+  </section>
+</main>
+
+<script type="module">
+import {
+  requirePage, setData, listData, getData, updateData, deleteData,
+  showMsg, esc, errorText, hasRole, currentUser, currentProfile
+} from "./common.js";
+
+// 1. 頁面守門員：所有已核准員工皆可使用
+await requirePage();
+
+const STATUS_MAP = {
+  pending:  { label: "待審核", cls: "pending" },
+  approved: { label: "已核准", cls: "approved" },
+  rejected: { label: "已退回", cls: "rejected" }
+};
+
+let requisitions = [];
+let productsMap = {};
+let editingPrNo = null;
+const $ = id => document.getElementById(id);
+const todayStr = () => new Date().toISOString().slice(0, 10);
+
+// 預設日期與部門
+function setDefaults() {
+  $("fReqDate").value = todayStr();
+  const nextWeek = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+  $("fNeedDate").value = nextWeek;
+  const roleDept = { production: "生管部", warehouse: "倉管部", sales: "業務部", admin: "管理部" };
+  if (roleDept[currentProfile.role]) $("fDept").value = roleDept[currentProfile.role];
+}
+
+// ---------------------------------------------------------------
+// 2. 讀取產品主檔供自動帶入料號資料
+// ---------------------------------------------------------------
+async function loadProducts() {
+  try {
+    const list = await listData("products", "code");
+    productsMap = {};
+    $("productOptions").innerHTML = list.map(p => {
+      productsMap[p.code] = p;
+      return `<option value="${esc(p.code)}">${esc(p.name)}（${esc(p.spec || "無規格")}）</option>`;
+    }).join("");
+  } catch (_) {
+    // 若尚未建立 products 集合則略過，仍可手動輸入
+  }
+}
+
+// ---------------------------------------------------------------
+// 3. 自動產生請購單號：PR-YYYYMMDD-001
+// ---------------------------------------------------------------
+function nextPrNo() {
+  const datePart = todayStr().replace(/-/g, "");
+  const prefix = `PR-${datePart}-`;
+  const max = requisitions
+    .filter(r => String(r.prNo).startsWith(prefix))
+    .map(r => parseInt(String(r.prNo).slice(prefix.length), 10) || 0)
+    .reduce((a, b) => Math.max(a, b), 0);
+  return prefix + String(max + 1).padStart(3, "0");
+}
+$("btnAutoNo").onclick = () => { $("fPrNo").value = nextPrNo(); };
+
+// ---------------------------------------------------------------
+// 4. 動態品項明細列管理
+// ---------------------------------------------------------------
+function addItemRow(item = {}) {
+  const tr = document.createElement("tr");
+  tr.innerHTML = `
+    <td><input class="i-code" list="productOptions" placeholder="輸入或選料號" value="${esc(item.code || "")}"></td>
+    <td><input class="i-name" placeholder="品名 *" value="${esc(item.name || "")}"></td>
+    <td><input class="i-spec" placeholder="規格" value="${esc(item.spec || "")}"></td>
+    <td>
+      <select class="i-unit">
+        ${["個", "組", "對", "支", "條", "片", "套", "箱", "批"].map(u =>
+          `<option ${item.unit === u ? "selected" : ""}>${u}</option>`).join("")}
+      </select>
+    </td>
+    <td><input class="i-qty num" type="number" min="1" step="1" value="${item.qty ?? 1}"></td>
+    <td><input class="i-price num" type="number" min="0" step="1" value="${item.price ?? 0}"></td>
+    <td class="num i-sub">0</td>
+    <td><button type="button" class="small danger i-del">刪</button></td>
+  `;
+
+  const codeInput = tr.querySelector(".i-code");
+  codeInput.onchange = () => {
+    const code = codeInput.value.trim().toUpperCase();
+    codeInput.value = code;
+    const p = productsMap[code];
+    if (p) {
+      tr.querySelector(".i-name").value = p.name || "";
+      tr.querySelector(".i-spec").value = p.spec || "";
+      if (p.unit) tr.querySelector(".i-unit").value = p.unit;
+      tr.querySelector(".i-price").value = p.stdCost ?? 0;
+      calcTotal();
+    }
+  };
+
+  tr.querySelector(".i-qty").oninput = calcTotal;
+  tr.querySelector(".i-price").oninput = calcTotal;
+  tr.querySelector(".i-del").onclick = () => {
+    if ($("itemRows").children.length <= 1) {
+      return showMsg("formMsg", "至少需要保留一筆請購品項", "err");
+    }
+    tr.remove();
+    calcTotal();
+  };
+
+  $("itemRows").appendChild(tr);
+  calcTotal();
+}
+
+function calcTotal() {
+  let total = 0;
+  document.querySelectorAll("#itemRows tr").forEach(tr => {
+    const qty = Number(tr.querySelector(".i-qty").value || 0);
+    const price = Number(tr.querySelector(".i-price").value || 0);
+    const sub = qty * price;
+    tr.querySelector(".i-sub").textContent = sub.toLocaleString();
+    total += sub;
+  });
+  $("totalDisplay").textContent = `預估總金額：${total.toLocaleString()} 元`;
+  return total;
+}
+
+$("btnAddItem").onclick = () => addItemRow();
+
+// ---------------------------------------------------------------
+// 5. 儲存／送出請購單
+// ---------------------------------------------------------------
+function resetForm() {
+  editingPrNo = null;
+  $("formTitle").textContent = "新增請購單";
+  $("btnSave").textContent = "送出請購單";
+  $("btnCancel").classList.add("hidden");
+  $("fPrNo").disabled = false;
+  $("btnAutoNo").disabled = false;
+  $("fPrNo").value = "";
+  $("fReason").value = "";
+  setDefaults();
+  $("itemRows").innerHTML = "";
+  addItemRow();
+}
+$("btnCancel").onclick = () => { resetForm(); $("formMsg").className = "msg"; };
+
+$("btnSave").onclick = async () => {
+  const prNo = $("fPrNo").value.trim().toUpperCase();
+  const reqDate = $("fReqDate").value;
+  const needDate = $("fNeedDate").value;
+  const dept = $("fDept").value;
+  const reason = $("fReason").value.trim();
+
+  if (!prNo || !reqDate || !needDate || !reason) {
+    return showMsg("formMsg", "請購單號、日期與請購事由為必填", "err");
+  }
+  if (!/^[A-Z0-9-]+$/.test(prNo)) {
+    return showMsg("formMsg", "請購單號只能包含英文、數字與「-」", "err");
+  }
+
+  const items = [];
+  let itemErr = "";
+  document.querySelectorAll("#itemRows tr").forEach((tr, idx) => {
+    const code = tr.querySelector(".i-code").value.trim().toUpperCase();
+    const name = tr.querySelector(".i-name").value.trim();
+    const spec = tr.querySelector(".i-spec").value.trim();
+    const unit = tr.querySelector(".i-unit").value;
+    const qty = Number(tr.querySelector(".i-qty").value || 0);
+    const price = Number(tr.querySelector(".i-price").value || 0);
+    if (!name) itemErr = `第 ${idx + 1} 列品名為必填`;
+    else if (qty <= 0 || Number.isNaN(qty)) itemErr = `第 ${idx + 1} 列請購數量必須大於 0`;
+    else if (price < 0 || Number.isNaN(price)) itemErr = `第 ${idx + 1} 列預估單價不可為負數`;
+    items.push({ code, name, spec, unit, qty, price, subtotal: qty * price });
+  });
+  if (itemErr) return showMsg("formMsg", itemErr, "err");
+
+  const totalAmount = items.reduce((sum, x) => sum + x.subtotal, 0);
+  const payload = {
+    prNo, reqDate, needDate, dept, reason, items, totalAmount,
+    requesterName: currentProfile.name,
+    requesterEmail: currentUser.email,
+    status: "pending",
+    reviewedBy: "",
+    reviewNote: ""
+  };
+
+  try {
+    if (!editingPrNo && await getData("requisitions", prNo)) {
+      return showMsg("formMsg", `請購單號 ${prNo} 已存在，請按「自動單號」產生新單號`, "err");
+    }
+    await setData("requisitions", prNo, payload);
+    showMsg("formMsg", (editingPrNo ? "已修改請購單 " : "已送出請購單 ") + prNo, "ok");
+    resetForm();
+    await load();
+  } catch (err) {
+    showMsg("formMsg", errorText(err), "err");
+  }
+};
+
+function startEdit(prNo) {
+  const r = requisitions.find(x => x.prNo === prNo);
+  if (!r) return;
+  editingPrNo = prNo;
+  $("formTitle").textContent = "修改請購單：" + prNo;
+  $("btnSave").textContent = "儲存修改並重新送審";
+  $("btnCancel").classList.remove("hidden");
+  $("fPrNo").value = r.prNo;
+  $("fPrNo").disabled = true;
+  $("btnAutoNo").disabled = true;
+  $("fDept").value = r.dept || "生管部";
+  $("fReqDate").value = r.reqDate || todayStr();
+  $("fNeedDate").value = r.needDate || todayStr();
+  $("fReason").value = r.reason || "";
+  $("itemRows").innerHTML = "";
+  (r.items && r.items.length ? r.items : [{}]).forEach(it => addItemRow(it));
+  $("formMsg").className = "msg";
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+// ---------------------------------------------------------------
+// 6. 讀取、篩選、簽核與清單呈現
+// ---------------------------------------------------------------
+async function load() {
+  try {
+    requisitions = await listData("requisitions");
+    requisitions.sort((a, b) => String(b.prNo).localeCompare(String(a.prNo)));
+    render();
+  } catch (err) {
+    showMsg("listMsg", errorText(err), "err");
+  }
+}
+
+function filtered() {
+  const st = $("qStatus").value;
+  const dept = $("qDept").value;
+  const text = $("qText").value.trim().toLowerCase();
+  return requisitions.filter(r => {
+    const itemText = (r.items || []).map(i => `${i.code} ${i.name} ${i.spec}`).join(" ");
+    return (!st || r.status === st) &&
+           (!dept || r.dept === dept) &&
+           (!text || [r.prNo, r.requesterName, r.reason, itemText].join(" ").toLowerCase().includes(text));
+  });
+}
+
+function render() {
+  const cur = $("qStatus").value;
+  const cPending = requisitions.filter(r => r.status === "pending").length;
+  const cApproved = requisitions.filter(r => r.status === "approved").length;
+  const cRejected = requisitions.filter(r => r.status === "rejected").length;
+
+  $("summary").innerHTML = `
+    <button data-st="" class="${cur === "" ? "on" : ""}">全部請購單<b>${requisitions.length}</b></button>
+    <button data-st="pending" class="${cur === "pending" ? "on" : ""}">待審核<b style="color:var(--warn)">${cPending}</b></button>
+    <button data-st="approved" class="${cur === "approved" ? "on" : ""}">已核准<b>${cApproved}</b></button>
+    <button data-st="rejected" class="${cur === "rejected" ? "on" : ""}">已退回<b style="color:#B91C1C">${cRejected}</b></button>
+  `;
+  document.querySelectorAll("#summary [data-st]").forEach(b => {
+    b.onclick = () => { $("qStatus").value = b.dataset.st; render(); };
+  });
+
+  const rows = filtered();
+  $("count").textContent = `共 ${rows.length} 筆請購單`;
+  const canApprove = hasRole("admin", "warehouse");
+
+  $("list").innerHTML = rows.map(r => {
+    const st = STATUS_MAP[r.status] || STATUS_MAP.pending;
+    const isOwner = r.requesterEmail === currentUser.email;
+    const canEdit = (isOwner || hasRole("admin")) && r.status !== "approved";
+    const itemsHtml = (r.items || []).map(it =>
+      `<li>${it.code ? `[${esc(it.code)}] ` : ""}${esc(it.name)} ${it.spec ? `(${esc(it.spec)})` : ""} × ${Number(it.qty)} ${esc(it.unit)}</li>`
+    ).join("");
+
+    return `<tr>
+      <td><b>${esc(r.prNo)}</b></td>
+      <td>${esc(r.reqDate)}</td>
+      <td>${esc(r.needDate)}</td>
+      <td>${esc(r.dept)}<br><span class="muted">${esc(r.requesterName)}</span></td>
+      <td>
+        <div><b>${esc(r.reason)}</b></div>
+        <ul class="detail-list">${itemsHtml}</ul>
+        ${r.reviewNote ? `<div class="muted" style="margin-top:4px;">審核備註：${esc(r.reviewNote)}（${esc(r.reviewedBy)}）</div>` : ""}
+      </td>
+      <td class="num">${Number(r.totalAmount || 0).toLocaleString()}</td>
+      <td><span class="tag ${st.cls}">${st.label}</span></td>
+      <td>
+        ${canApprove && r.status === "pending" ? `
+          <button class="small" data-approve="${esc(r.prNo)}">核准</button>
+          <button class="small secondary" data-reject="${esc(r.prNo)}">退回</button>
+        ` : ""}
+        ${canEdit ? `<button class="small secondary" data-edit="${esc(r.prNo)}">修改</button>` : ""}
+        ${canApprove ? `<button class="small danger" data-del="${esc(r.prNo)}">刪除</button>` : ""}
+      </td>
+    </tr>`;
+  }).join("") || '<tr><td colspan="8">目前沒有符合條件的請購單</td></tr>';
+
+  // 綁定按鈕事件
+  document.querySelectorAll("[data-approve]").forEach(b => b.onclick = () => reviewPr(b.dataset.approve, "approved"));
+  document.querySelectorAll("[data-reject]").forEach(b => b.onclick = () => reviewPr(b.dataset.reject, "rejected"));
+  document.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => startEdit(b.dataset.edit));
+  document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+    const prNo = b.dataset.del;
+    if (!confirm(`確定要刪除請購單 ${prNo} 嗎？刪除後無法復原。`)) return;
+    try {
+      await deleteData("requisitions", prNo);
+      showMsg("listMsg", "已刪除請購單 " + prNo, "ok");
+      if (editingPrNo === prNo) resetForm();
+      await load();
+    } catch (err) {
+      showMsg("listMsg", errorText(err), "err");
+    }
+  });
+}
+
+async function reviewPr(prNo, status) {
+  const label = status === "approved" ? "核准" : "退回";
+  const note = prompt(`確定要「${label}」請購單 ${prNo} 嗎？
+可輸入審核備註（選填）：`, "");
+  if (note === null) return;
+  try {
+    await updateData("requisitions", prNo, {
+      status,
+      reviewedBy: currentProfile.name,
+      reviewNote: note.trim()
+    });
+    showMsg("listMsg", `請購單 ${prNo} 已${label}`, "ok");
+    await load();
+  } catch (err) {
+    showMsg("listMsg", errorText(err), "err");
+  }
+}
+
+["qStatus", "qDept"].forEach(id => $(id).onchange = render);
+$("qText").oninput = render;
+
+// ---------------------------------------------------------------
+// 7. 匯出 CSV
+// ---------------------------------------------------------------
+$("btnCsv").onclick = () => {
+  const head = ["請購單號", "請購日期", "需求日期", "請購部門", "申請人", "請購事由", "料號", "品名", "規格", "單位", "數量", "預估單價", "小計", "狀態", "審核人", "審核備註"];
+  const csvRows = [head];
+  filtered().forEach(r => {
+    const stLabel = (STATUS_MAP[r.status] || STATUS_MAP.pending).label;
+    (r.items || [{}]).forEach(it => {
+      csvRows.push([
+        r.prNo, r.reqDate, r.needDate, r.dept, r.requesterName, r.reason,
+        it.code || "", it.name || "", it.spec || "", it.unit || "", it.qty || 0, it.price || 0, it.subtotal || 0,
+        stLabel, r.reviewedBy || "", r.reviewNote || ""
+      ]);
+    });
+  });
+  const csv = csvRows.map(row => row.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("
+");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `請購單明細_${todayStr()}.csv`;
+  a.click();
+};
+
+// 初始化頁面
+await loadProducts();
+resetForm();
+await load();
+$("fPrNo").value = nextPrNo();
+</script>
+</body>
+</html>
