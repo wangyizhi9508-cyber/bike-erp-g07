@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>進貨驗收｜自行車零件廠 ERP</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .sum { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .sum button { margin: 0; text-align: left; background: var(--card); color: var(--dark); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  .sum button b { display: block; font-size: 24px; color: var(--teal); }
+  .sum button.on { border: 2px solid var(--teal); background: var(--mint); }
+  .inline { display: flex; gap: 8px; align-items: flex-end; }
+  .inline input { flex: 1; }
+  .inline button { margin: 0; white-space: nowrap; }
+  td.num, th.num { text-align: right; }
+  .tag { font-size: 13px; padding: 2px 8px; border-radius: 6px; display: inline-block; }
+  .tag.pass { background: var(--mint); color: var(--teal); }
+  .tag.partial { background: var(--warnbg); color: var(--warn); }
+  .tag.fail { background: #FEE2E2; color: #B91C1C; }
+  .tools { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+  .tools > div { min-width: 170px; }
+  .muted { color: #5B6475; font-size: 14px; }
+</style>
+</head>
+<body class="loading">
+<header id="appHeader"></header>
+<main>
+
+  <div id="summary" class="sum"></div>
+
+  <section class="card">
+    <h2 id="formTitle">新增進貨驗收單</h2>
+    <div class="row">
+      <div>
+        <label for="fRcvNo">驗收單號 *</label>
+        <div class="inline">
+          <input id="fRcvNo" placeholder="例如 RCV-20261222-001">
+          <button id="btnAutoNo" class="secondary" type="button">自動單號</button>
+        </div>
+      </div>
+      <div><label for="fDate">驗收日期 *</label><input id="fDate" type="date"></div>
+      <div><label for="fSupplier">供應商名稱 *</label><input id="fSupplier" placeholder="例如：巨大金屬加工廠"></div>
+      <div><label for="fPrNo">關聯請購單號（選填）</label><input id="fPrNo" placeholder="例如：PR-20261222-001"></div>
+    </div>
+
+    <div class="row">
+      <div>
+        <label for="fCode">產品料號 *</label>
+        <input id="fCode" list="productOptions" placeholder="輸入或選取料號">
+        <datalist id="productOptions"></datalist>
+      </div>
+      <div><label for="fName">品名 *</label><input id="fName" placeholder="選取料號會自動帶入"></div>
+      <div><label for="fSpec">規格／材質</label><input id="fSpec" placeholder="選填"></div>
+      <div><label for="fUnit">單位</label><input id="fUnit" value="個"></div>
+    </div>
+
+    <div class="row">
+      <div><label for="fQty">進貨總數 *</label><input id="fQty" type="number" min="1" value="1"></div>
+      <div><label for="fPassQty">合格入庫數 *</label><input id="fPassQty" type="number" min="0" value="1"></div>
+      <div><label for="fFailQty">不良退回數</label><input id="fFailQty" type="number" min="0" value="0" readonly></div>
+      <div><label for="fResult">判定結果</label>
+        <select id="fResult">
+          <option value="pass">合格</option>
+          <option value="partial">部分合格</option>
+          <option value="fail">不合格（退貨）</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div style="flex:1"><label for="fNote">品管備註</label><input id="fNote" placeholder="例如：外箱完整、尺寸抽檢合格"></div>
+    </div>
+
+    <p class="muted" id="stockTip">💡 送出驗收單後，系統會自動將「合格入庫數」累加至產品主檔的現有庫存。</p>
+    <button id="btnSave">確認驗收並自動入庫</button>
+    <div id="formMsg" class="msg"></div>
+  </section>
+
+  <section class="card">
+    <h2>進貨驗收清單</h2>
+    <div class="tools">
+      <div>
+        <label for="qResult">判定結果</label>
+        <select id="qResult">
+          <option value="">全部</option>
+          <option value="pass">合格</option>
+          <option value="partial">部分合格</option>
+          <option value="fail">不合格</option>
+        </select>
+      </div>
+      <div style="flex:1"><label for="qText">搜尋（單號、供應商、料號、品名）</label><input id="qText" placeholder="輸入關鍵字"></div>
+      <div><button id="btnCsv" class="secondary" type="button">匯出 CSV</button></div>
+    </div>
+    <p id="count" class="muted"></p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>驗收單號</th>
+            <th>驗收日期</th>
+            <th>供應商</th>
+            <th>料號／品名</th>
+            <th class="num">進貨數</th>
+            <th class="num">合格數</th>
+            <th class="num">不良數</th>
+            <th>判定結果</th>
+            <th>驗收人／備註</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="list"></tbody>
+      </table>
+    </div>
+    <div id="listMsg" class="msg"></div>
+  </section>
+</main>
+
+<script type="module">
+import {
+  requirePage, setData, listData, getData, updateData, deleteData,
+  showMsg, esc, errorText, hasRole, currentProfile
+} from "./common.js";
+
+await requirePage();
+
+const RES_MAP = {
+  pass: { label: "合格", cls: "pass" },
+  partial: { label: "部分合格", cls: "partial" },
+  fail: { label: "不合格", cls: "fail" }
+};
+
+let rows = [];
+let productsMap = {};
+const $ = id => document.getElementById(id);
+const todayStr = () => new Date().toISOString().slice(0, 10);
+
+$("fDate").value = todayStr();
+
+async function loadProducts() {
+  try {
+    const list = await listData("products", "code");
+    productsMap = {};
+    $("productOptions").innerHTML = list.map(p => {
+      productsMap[p.code] = p;
+      return `<option value="${esc(p.code)}">${esc(p.name)}（現有庫存：${p.stock ?? 0}）</option>`;
+    }).join("");
+  } catch (_) {}
+}
+
+function nextNo() {
+  const datePart = todayStr().replace(/-/g, "");
+  const prefix = `RCV-${datePart}-`;
+  const max = rows
+    .filter(r => String(r.rcvNo).startsWith(prefix))
+    .map(r => parseInt(String(r.rcvNo).slice(prefix.length), 10) || 0)
+    .reduce((a, b) => Math.max(a, b), 0);
+  return prefix + String(max + 1).padStart(3, "0");
+}
+$("btnAutoNo").onclick = () => { $("fRcvNo").value = nextNo(); };
+
+$("fCode").onchange = () => {
+  const code = $("fCode").value.trim().toUpperCase();
+  $("fCode").value = code;
+  const p = productsMap[code];
+  if (p) {
+    $("fName").value = p.name || "";
+    $("fSpec").value = p.spec || "";
+    $("fUnit").value = p.unit || "個";
+  }
+};
+
+function syncQty() {
+  const total = Math.max(0, Number($("fQty").value || 0));
+  let pass = Math.max(0, Number($("fPassQty").value || 0));
+  if (pass > total) { pass = total; $("fPassQty").value = pass; }
+  $("fFailQty").value = total - pass;
+  if (total === 0 || pass === 0) $("fResult").value = "fail";
+  else if (pass < total) $("fResult").value = "partial";
+  else $("fResult").value = "pass";
+}
+$("fQty").oninput = syncQty;
+$("fPassQty").oninput = syncQty;
+
+$("btnSave").onclick = async () => {
+  const rcvNo = $("fRcvNo").value.trim().toUpperCase();
+  const rcvDate = $("fDate").value;
+  const supplier = $("fSupplier").value.trim();
+  const prNo = $("fPrNo").value.trim().toUpperCase();
+  const code = $("fCode").value.trim().toUpperCase();
+  const name = $("fName").value.trim();
+  const spec = $("fSpec").value.trim();
+  const unit = $("fUnit").value.trim() || "個";
+  const qty = Number($("fQty").value || 0);
+  const passQty = Number($("fPassQty").value || 0);
+  const failQty = qty - passQty;
+  const result = $("fResult").value;
+  const note = $("fNote").value.trim();
+
+  if (!rcvNo || !rcvDate || !supplier || !code || !name) {
+    return showMsg("formMsg", "驗收單號、日期、供應商、料號與品名為必填", "err");
+  }
+  if (qty <= 0 || passQty < 0 || passQty > qty) {
+    return showMsg("formMsg", "請檢查進貨總數與合格入庫數是否正確", "err");
+  }
+
+  try {
+    if (await getData("receiving", rcvNo)) {
+      return showMsg("formMsg", `驗收單號 ${rcvNo} 已存在，請按「自動單號」`, "err");
+    }
+
+    await setData("receiving", rcvNo, {
+      rcvNo, rcvDate, supplier, prNo, code, name, spec, unit,
+      qty, passQty, failQty, result, note,
+      inspector: currentProfile.name
+    });
+
+    if (passQty > 0) {
+      const prod = await getData("products", code);
+      if (prod) {
+        const newStock = Number(prod.stock || 0) + passQty;
+        await updateData("products", code, { stock: newStock });
+        showMsg("formMsg", `驗收完成 ${rcvNo}，已將 ${passQty} ${unit} 累加至 ${code}（最新庫存：${newStock}）`, "ok");
+      } else {
+        showMsg("formMsg", `驗收單 ${rcvNo} 已建立（產品主檔找不到料號 ${code}，未自動加庫存）`, "ok");
+      }
+    } else {
+      showMsg("formMsg", `驗收單 ${rcvNo} 已建立（合格數為 0，未增加庫存）`, "ok");
+    }
+
+    ["fSupplier", "fPrNo", "fCode", "fName", "fSpec", "fNote"].forEach(id => $(id).value = "");
+    $("fQty").value = 1; $("fPassQty").value = 1; $("fFailQty").value = 0; $("fResult").value = "pass";
+    await loadProducts();
+    await load();
+    $("fRcvNo").value = nextNo();
+  } catch (err) {
+    showMsg("formMsg", errorText(err), "err");
+  }
+};
+
+async function load() {
+  try {
+    rows = await listData("receiving");
+    rows.sort((a, b) => String(b.rcvNo).localeCompare(String(a.rcvNo)));
+    render();
+  } catch (err) {
+    showMsg("listMsg", errorText(err), "err");
+  }
+}
+
+function filtered() {
+  const res = $("qResult").value;
+  const text = $("qText").value.trim().toLowerCase();
+  return rows.filter(r =>
+    (!res || r.result === res) &&
+    (!text || [r.rcvNo, r.supplier, r.code, r.name, r.prNo].join(" ").toLowerCase().includes(text))
+  );
+}
+
+function render() {
+  const cur = $("qResult").value;
+  $("summary").innerHTML = `
+    <button data-r="" class="${cur === "" ? "on" : ""}">全部驗收單<b>${rows.length}</b></button>
+    <button data-r="pass" class="${cur === "pass" ? "on" : ""}">合格<b>${rows.filter(r => r.result === "pass").length}</b></button>
+    <button data-r="partial" class="${cur === "partial" ? "on" : ""}">部分合格<b style="color:var(--warn)">${rows.filter(r => r.result === "partial").length}</b></button>
+    <button data-r="fail" class="${cur === "fail" ? "on" : ""}">不合格<b style="color:#B91C1C">${rows.filter(r => r.result === "fail").length}</b></button>
+  `;
+  document.querySelectorAll("#summary [data-r]").forEach(b => b.onclick = () => { $("qResult").value = b.dataset.r; render(); });
+
+  const list = filtered();
+  $("count").textContent = `共 ${list.length} 筆驗收單`;
+  const canDel = hasRole("admin", "warehouse");
+
+  $("list").innerHTML = list.map(r => {
+    const st = RES_MAP[r.result] || RES_MAP.pass;
+    return `<tr>
+      <td><b>${esc(r.rcvNo)}</b>${r.prNo ? `<br><span class="muted">請購：${esc(r.prNo)}</span>` : ""}</td>
+      <td>${esc(r.rcvDate)}</td>
+      <td>${esc(r.supplier)}</td>
+      <td><b>${esc(r.code)}</b><br>${esc(r.name)}</td>
+      <td class="num">${Number(r.qty)}</td>
+      <td class="num">${Number(r.passQty)}</td>
+      <td class="num">${Number(r.failQty)}</td>
+      <td><span class="tag ${st.cls}">${st.label}</span></td>
+      <td>${esc(r.inspector)}${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ""}</td>
+      <td>${canDel ? `<button class="small danger" data-del="${esc(r.rcvNo)}">刪除</button>` : ""}</td>
+    </tr>`;
+  }).join("") || '<tr><td colspan="10">目前沒有進貨驗收紀錄</td></tr>';
+
+  document.querySelectorAll("[data-del]").forEach(b => {
+    b.onclick = async () => {
+      const no = b.dataset.del;
+      if (!confirm(`確定要刪除驗收單 ${no}？（提醒：不會自動扣回已累加的庫存）`)) return;
+      try {
+        await deleteData("receiving", no);
+        showMsg("listMsg", "已刪除 " + no, "ok");
+        await load();
+      } catch (err) {
+        showMsg("listMsg", errorText(err), "err");
+      }
+    };
+  });
+}
+
+$("qResult").onchange = render;
+$("qText").oninput = render;
+
+$("btnCsv").onclick = () => {
+  const head = ["驗收單號", "驗收日期", "供應商", "請購單號", "料號", "品名", "規格", "單位", "進貨數", "合格數", "不良數", "判定結果", "驗收人", "備註"];
+  const data = [head, ...filtered().map(r => [
+    r.rcvNo, r.rcvDate, r.supplier, r.prNo || "", r.code, r.name, r.spec || "", r.unit || "",
+    r.qty, r.passQty, r.failQty, (RES_MAP[r.result] || RES_MAP.pass).label, r.inspector, r.note || ""
+  ])];
+  const nl = String.fromCharCode(13, 10);
+  const bom = String.fromCharCode(65279);
+  const csv = data.map(row => row.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join(nl);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([bom + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `進貨驗收明細_${todayStr()}.csv`;
+  a.click();
+};
+
+await loadProducts();
+await load();
+$("fRcvNo").value = nextNo();
+</script>
+</body>
+</html>
