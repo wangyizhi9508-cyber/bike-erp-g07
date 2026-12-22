@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>未出貨訂單報表｜自行車零件廠 ERP</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .sum { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .sum .box { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  .sum .box b { display: block; font-size: 26px; color: var(--teal); margin-top: 4px; }
+  .sum .box.warn b { color: var(--warn); }
+  td.num, th.num { text-align: right; }
+  .tag { font-size: 13px; padding: 2px 8px; border-radius: 6px; display: inline-block; }
+  .tag.ok { background: var(--mint); color: var(--teal); }
+  .tag.short { background: #FEE2E2; color: #B91C1C; }
+  .tools { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+  .tools > div { min-width: 180px; }
+  .muted { color: #5B6475; font-size: 14px; }
+</style>
+</head>
+<body class="loading">
+<header id="appHeader"></header>
+<main>
+
+  <div id="summary" class="sum"></div>
+
+  <section class="card">
+    <h2>未出貨訂單報表</h2>
+    <p class="muted">本報表自動彙整「出貨管理」中狀態為<strong>待出貨</strong>的單據，並即時比對「產品主檔」現有庫存，協助業務與倉管追蹤是否缺貨。</p>
+    <div class="tools">
+      <div style="flex:1"><label for="qText">搜尋（出貨單號、訂單號、客戶、料號、品名）</label><input id="qText" placeholder="輸入關鍵字"></div>
+      <div>
+        <label for="qStock">庫存狀態</label>
+        <select id="qStock">
+          <option value="">全部</option>
+          <option value="short">庫存不足</option>
+          <option value="ok">庫存充足</option>
+        </select>
+      </div>
+      <div><button id="btnCsv" class="secondary" type="button">匯出 CSV</button></div>
+      <div><a class="btn" href="shipments.html">前往出貨管理</a></div>
+    </div>
+    <p id="count" class="muted"></p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>出貨單號</th>
+            <th>訂單號</th>
+            <th>客戶名稱</th>
+            <th>料號／品名</th>
+            <th>預計出貨日</th>
+            <th class="num">待出數量</th>
+            <th class="num">現有庫存</th>
+            <th>備料狀態</th>
+          </tr>
+        </thead>
+        <tbody id="list"></tbody>
+      </table>
+    </div>
+    <div id="msg" class="msg"></div>
+  </section>
+</main>
+
+<script type="module">
+import { requirePage, listData, showMsg, esc, errorText } from "./common.js";
+
+await requirePage();
+
+let rows = [];
+let productsMap = {};
+const $ = id => document.getElementById(id);
+const todayStr = () => new Date().toISOString().slice(0, 10);
+
+async function load() {
+  try {
+    const [shipList, prodList] = await Promise.all([
+      listData("shipments"),
+      listData("products", "code")
+    ]);
+    productsMap = {};
+    prodList.forEach(p => { productsMap[p.code] = p; });
+    rows = shipList
+      .filter(s => s.status !== "shipped")
+      .map(s => {
+        const stock = productsMap[s.code] ? Number(productsMap[s.code].stock || 0) : null;
+        const isShort = stock !== null && stock < Number(s.qty || 0);
+        return { ...s, currentStock: stock, isShort };
+      })
+      .sort((a, b) => String(a.shipDate || "").localeCompare(String(b.shipDate || "")));
+    render();
+  } catch (err) {
+    showMsg("msg", errorText(err), "err");
+  }
+}
+
+function filtered() {
+  const text = $("qText").value.trim().toLowerCase();
+  const st = $("qStock").value;
+  return rows.filter(r =>
+    (!st || (st === "short" ? r.isShort : !r.isShort)) &&
+    (!text || [r.shipNo, r.orderNo, r.customer, r.code, r.name].join(" ").toLowerCase().includes(text))
+  );
+}
+
+function render() {
+  const totalQty = rows.reduce((s, r) => s + Number(r.qty || 0), 0);
+  const shortCount = rows.filter(r => r.isShort).length;
+  $("summary").innerHTML = `
+    <div class="box">待出貨單據<b>${rows.length} 筆</b></div>
+    <div class="box">待出貨總件數<b>${totalQty.toLocaleString()} 件</b></div>
+    <div class="box ${shortCount > 0 ? "warn" : ""}">庫存不足筆數<b>${shortCount} 筆</b></div>
+  `;
+
+  const list = filtered();
+  $("count").textContent = `顯示 ${list.length} 筆未出貨訂單`;
+  $("list").innerHTML = list.map(r => `<tr>
+    <td><b>${esc(r.shipNo)}</b></td>
+    <td>${esc(r.orderNo || "—")}</td>
+    <td>${esc(r.customer)}</td>
+    <td><b>${esc(r.code)}</b><br>${esc(r.name)}</td>
+    <td>${esc(r.shipDate)}</td>
+    <td class="num">${Number(r.qty).toLocaleString()}</td>
+    <td class="num">${r.currentStock === null ? "無主檔" : r.currentStock.toLocaleString()}</td>
+    <td>${r.isShort ? '<span class="tag short">庫存不足</span>' : '<span class="tag ok">庫存充足</span>'}</td>
+  </tr>`).join("") || '<tr><td colspan="8">目前沒有未出貨訂單 🎉</td></tr>';
+}
+
+$("qText").oninput = render;
+$("qStock").onchange = render;
+
+$("btnCsv").onclick = () => {
+  const head = ["出貨單號", "訂單號", "客戶名稱", "料號", "品名", "預計出貨日", "待出數量", "現有庫存", "備料狀態"];
+  const data = [head, ...filtered().map(r => [
+    r.shipNo, r.orderNo || "", r.customer, r.code, r.name, r.shipDate,
+    r.qty, r.currentStock === null ? "" : r.currentStock, r.isShort ? "庫存不足" : "庫存充足"
+  ])];
+  const nl = String.fromCharCode(13, 10);
+  const bom = String.fromCharCode(65279);
+  const csv = data.map(row => row.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join(nl);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([bom + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `未出貨訂單報表_${todayStr()}.csv`;
+  a.click();
+};
+
+load();
+</script>
+</body>
+</html>

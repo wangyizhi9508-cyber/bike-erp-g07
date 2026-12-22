@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>出貨管理｜自行車零件廠 ERP</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .sum { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .sum button { margin: 0; text-align: left; background: var(--card); color: var(--dark); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  .sum button b { display: block; font-size: 24px; color: var(--teal); }
+  .sum button.on { border: 2px solid var(--teal); background: var(--mint); }
+  .inline { display: flex; gap: 8px; align-items: flex-end; }
+  .inline input { flex: 1; }
+  .inline button { margin: 0; white-space: nowrap; }
+  td.num, th.num { text-align: right; }
+  .tag { font-size: 13px; padding: 2px 8px; border-radius: 6px; display: inline-block; }
+  .tag.pending { background: var(--warnbg); color: var(--warn); }
+  .tag.shipped { background: var(--mint); color: var(--teal); }
+  .tools { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+  .tools > div { min-width: 170px; }
+  .muted { color: #5B6475; font-size: 14px; }
+</style>
+</head>
+<body class="loading">
+<header id="appHeader"></header>
+<main>
+
+  <div id="summary" class="sum"></div>
+
+  <section class="card">
+    <h2>開立出貨單</h2>
+    <div class="row">
+      <div>
+        <label for="fShipNo">出貨單號 *</label>
+        <div class="inline">
+          <input id="fShipNo" placeholder="例如 SHP-20261222-001">
+          <button id="btnAutoNo" class="secondary" type="button">自動單號</button>
+        </div>
+      </div>
+      <div><label for="fOrderNo">關聯訂單號（選填）</label><input id="fOrderNo" placeholder="例如 ORD-20261222-001"></div>
+      <div>
+        <label for="fCustomer">客戶名稱 *</label>
+        <input id="fCustomer" list="customerOptions" placeholder="輸入或選取客戶">
+        <datalist id="customerOptions"></datalist>
+      </div>
+      <div><label for="fDate">出貨／預計出貨日 *</label><input id="fDate" type="date"></div>
+    </div>
+
+    <div class="row">
+      <div>
+        <label for="fCode">產品料號 *</label>
+        <input id="fCode" list="productOptions" placeholder="輸入或選取料號">
+        <datalist id="productOptions"></datalist>
+      </div>
+      <div><label for="fName">產品品名 *</label><input id="fName" placeholder="選取料號自動帶入"></div>
+      <div><label for="fQty">出貨數量 *</label><input id="fQty" type="number" min="1" value="1"></div>
+      <div><label for="fStatus">狀態</label>
+        <select id="fStatus">
+          <option value="pending">待出貨</option>
+          <option value="shipped">已出貨（立即扣庫存）</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div><label for="fCarrier">物流商</label><input id="fCarrier" placeholder="例如：黑貓宅急便、新竹物流、自運"></div>
+      <div><label for="fTrack">物流單號</label><input id="fTrack" placeholder="選填"></div>
+      <div style="flex:1"><label for="fNote">備註</label><input id="fNote" placeholder="例如：交期急件"></div>
+    </div>
+
+    <p class="muted">💡 設為「待出貨」的單據會同步顯示在「未出貨訂單報表」中；點擊「確認出貨」時會自動扣除產品主檔庫存。</p>
+    <button id="btnSave">儲存出貨單</button>
+    <div id="formMsg" class="msg"></div>
+  </section>
+
+  <section class="card">
+    <h2>出貨管理清單</h2>
+    <div class="tools">
+      <div>
+        <label for="qStatus">出貨狀態</label>
+        <select id="qStatus">
+          <option value="">全部狀態</option>
+          <option value="pending">待出貨</option>
+          <option value="shipped">已出貨</option>
+        </select>
+      </div>
+      <div style="flex:1"><label for="qText">搜尋（出貨單號、訂單號、客戶、料號、物流單號）</label><input id="qText" placeholder="輸入關鍵字"></div>
+      <div><button id="btnCsv" class="secondary" type="button">匯出 CSV</button></div>
+    </div>
+    <p id="count" class="muted"></p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>出貨單號</th>
+            <th>客戶名稱</th>
+            <th>料號／品名</th>
+            <th class="num">數量</th>
+            <th>出貨日期</th>
+            <th>物流資訊</th>
+            <th>狀態</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="list"></tbody>
+      </table>
+    </div>
+    <div id="listMsg" class="msg"></div>
+  </section>
+</main>
+
+<script type="module">
+import {
+  requirePage, setData, listData, getData, updateData, deleteData,
+  showMsg, esc, errorText, hasRole
+} from "./common.js";
+
+await requirePage();
+
+let rows = [];
+let productsMap = {};
+const $ = id => document.getElementById(id);
+const todayStr = () => new Date().toISOString().slice(0, 10);
+
+$("fDate").value = todayStr();
+
+async function loadRefs() {
+  try {
+    const prods = await listData("products", "code");
+    productsMap = {};
+    $("productOptions").innerHTML = prods.map(p => {
+      productsMap[p.code] = p;
+      return `<option value="${esc(p.code)}">${esc(p.name)}（現有庫存：${p.stock ?? 0}）</option>`;
+    }).join("");
+  } catch (_) {}
+  try {
+    const custs = await listData("customers", "code");
+    $("customerOptions").innerHTML = custs.map(c => `<option value="${esc(c.name)}">${esc(c.code)}</option>`).join("");
+  } catch (_) {}
+}
+
+function nextNo() {
+  const datePart = todayStr().replace(/-/g, "");
+  const prefix = `SHP-${datePart}-`;
+  const max = rows
+    .filter(r => String(r.shipNo).startsWith(prefix))
+    .map(r => parseInt(String(r.shipNo).slice(prefix.length), 10) || 0)
+    .reduce((a, b) => Math.max(a, b), 0);
+  return prefix + String(max + 1).padStart(3, "0");
+}
+$("btnAutoNo").onclick = () => { $("fShipNo").value = nextNo(); };
+
+$("fCode").onchange = () => {
+  const code = $("fCode").value.trim().toUpperCase();
+  $("fCode").value = code;
+  const p = productsMap[code];
+  if (p) $("fName").value = p.name || "";
+};
+
+async function deductStock(code, qty) {
+  const prod = await getData("products", code);
+  if (!prod) return null;
+  const newStock = Math.max(0, Number(prod.stock || 0) - qty);
+  await updateData("products", code, { stock: newStock });
+  return newStock;
+}
+
+$("btnSave").onclick = async () => {
+  const shipNo = $("fShipNo").value.trim().toUpperCase();
+  const orderNo = $("fOrderNo").value.trim().toUpperCase();
+  const customer = $("fCustomer").value.trim();
+  const shipDate = $("fDate").value;
+  const code = $("fCode").value.trim().toUpperCase();
+  const name = $("fName").value.trim();
+  const qty = Number($("fQty").value || 0);
+  const status = $("fStatus").value;
+  const carrier = $("fCarrier").value.trim();
+  const trackNo = $("fTrack").value.trim();
+  const note = $("fNote").value.trim();
+
+  if (!shipNo || !customer || !shipDate || !code || !name || qty <= 0) {
+    return showMsg("formMsg", "出貨單號、客戶、日期、料號、品名與數量為必填", "err");
+  }
+
+  try {
+    if (await getData("shipments", shipNo)) {
+      return showMsg("formMsg", `出貨單號 ${shipNo} 已存在`, "err");
+    }
+    await setData("shipments", shipNo, {
+      shipNo, orderNo, customer, shipDate, code, name, qty, status, carrier, trackNo, note
+    });
+    if (status === "shipped") {
+      const ns = await deductStock(code, qty);
+      showMsg("formMsg", ns !== null ? `已出貨 ${shipNo}，${code} 扣除 ${qty}（剩餘庫存：${ns}）` : `已出貨 ${shipNo}`, "ok");
+    } else {
+      showMsg("formMsg", `已建立待出貨單 ${shipNo}`, "ok");
+    }
+    ["fOrderNo", "fCustomer", "fCode", "fName", "fCarrier", "fTrack", "fNote"].forEach(id => $(id).value = "");
+    $("fQty").value = 1;
+    $("fStatus").value = "pending";
+    await loadRefs();
+    await load();
+    $("fShipNo").value = nextNo();
+  } catch (err) {
+    showMsg("formMsg", errorText(err), "err");
+  }
+};
+
+async function load() {
+  try {
+    rows = await listData("shipments");
+    rows.sort((a, b) => String(b.shipNo).localeCompare(String(a.shipNo)));
+    render();
+  } catch (err) {
+    showMsg("listMsg", errorText(err), "err");
+  }
+}
+
+function filtered() {
+  const st = $("qStatus").value;
+  const text = $("qText").value.trim().toLowerCase();
+  return rows.filter(r =>
+    (!st || r.status === st) &&
+    (!text || [r.shipNo, r.orderNo, r.customer, r.code, r.name, r.trackNo].join(" ").toLowerCase().includes(text))
+  );
+}
+
+function render() {
+  const cur = $("qStatus").value;
+  $("summary").innerHTML = `
+    <button data-s="" class="${cur === "" ? "on" : ""}">全部出貨單<b>${rows.length}</b></button>
+    <button data-s="pending" class="${cur === "pending" ? "on" : ""}">待出貨<b style="color:var(--warn)">${rows.filter(r => r.status === "pending").length}</b></button>
+    <button data-s="shipped" class="${cur === "shipped" ? "on" : ""}">已出貨<b>${rows.filter(r => r.status === "shipped").length}</b></button>
+  `;
+  document.querySelectorAll("#summary [data-s]").forEach(b => b.onclick = () => { $("qStatus").value = b.dataset.s; render(); });
+
+  const list = filtered();
+  $("count").textContent = `共 ${list.length} 筆出貨單`;
+  const canManage = hasRole("admin", "warehouse", "sales");
+
+  $("list").innerHTML = list.map(r => `<tr>
+    <td><b>${esc(r.shipNo)}</b>${r.orderNo ? `<br><span class="muted">訂單：${esc(r.orderNo)}</span>` : ""}</td>
+    <td>${esc(r.customer)}</td>
+    <td><b>${esc(r.code)}</b><br>${esc(r.name)}</td>
+    <td class="num">${Number(r.qty)}</td>
+    <td>${esc(r.shipDate)}</td>
+    <td>${esc(r.carrier || "—")}${r.trackNo ? `<br><span class="muted">${esc(r.trackNo)}</span>` : ""}</td>
+    <td><span class="tag ${r.status === "shipped" ? "shipped" : "pending"}">${r.status === "shipped" ? "已出貨" : "待出貨"}</span></td>
+    <td>
+      ${canManage && r.status !== "shipped" ? `<button class="small" data-ship="${esc(r.shipNo)}">確認出貨</button>` : ""}
+      ${hasRole("admin", "warehouse") ? `<button class="small danger" data-del="${esc(r.shipNo)}">刪除</button>` : ""}
+    </td>
+  </tr>`).join("") || '<tr><td colspan="8">目前沒有出貨紀錄</td></tr>';
+
+  document.querySelectorAll("[data-ship]").forEach(b => {
+    b.onclick = async () => {
+      const no = b.dataset.ship;
+      const r = rows.find(x => x.shipNo === no);
+      if (!r) return;
+      if (!confirm(`確定將出貨單 ${no} 標記為「已出貨」，並扣除 ${r.code} 庫存 ${r.qty} 嗎？`)) return;
+      try {
+        await updateData("shipments", no, { status: "shipped" });
+        const ns = await deductStock(r.code, r.qty);
+        showMsg("listMsg", ns !== null ? `出貨單 ${no} 已出貨，${r.code} 剩餘庫存：${ns}` : `出貨單 ${no} 已出貨`, "ok");
+        await loadRefs();
+        await load();
+      } catch (err) { showMsg("listMsg", errorText(err), "err"); }
+    };
+  });
+
+  document.querySelectorAll("[data-del]").forEach(b => {
+    b.onclick = async () => {
+      const no = b.dataset.del;
+      if (!confirm(`確定要刪除出貨單 ${no} 嗎？`)) return;
+      try {
+        await deleteData("shipments", no);
+        showMsg("listMsg", "已刪除出貨單 " + no, "ok");
+        await load();
+      } catch (err) { showMsg("listMsg", errorText(err), "err"); }
+    };
+  });
+}
+
+$("qStatus").onchange = render;
+$("qText").oninput = render;
+
+$("btnCsv").onclick = () => {
+  const head = ["出貨單號", "訂單號", "客戶名稱", "料號", "品名", "數量", "出貨日期", "物流商", "物流單號", "狀態", "備註"];
+  const data = [head, ...filtered().map(r => [
+    r.shipNo, r.orderNo || "", r.customer, r.code, r.name, r.qty, r.shipDate,
+    r.carrier || "", r.trackNo || "", r.status === "shipped" ? "已出貨" : "待出貨", r.note || ""
+  ])];
+  const nl = String.fromCharCode(13, 10);
+  const bom = String.fromCharCode(65279);
+  const csv = data.map(row => row.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join(nl);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([bom + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `出貨管理_${todayStr()}.csv`;
+  a.click();
+};
+
+await loadRefs();
+await load();
+$("fShipNo").value = nextNo();
+</script>
+</body>
+</html>

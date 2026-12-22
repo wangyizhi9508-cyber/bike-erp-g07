@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>庫存警示與補貨｜自行車零件廠 ERP</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .sum { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .sum .box { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  .sum .box b { display: block; font-size: 26px; color: var(--teal); margin-top: 4px; }
+  .sum .box.warn b { color: var(--warn); }
+  td.num, th.num { text-align: right; }
+  tr.low td { background: var(--warnbg); }
+  .tag { font-size: 13px; padding: 2px 8px; border-radius: 6px; display: inline-block; }
+  .tag.low { background: #FEE2E2; color: #B91C1C; }
+  .tag.ok { background: var(--mint); color: var(--teal); }
+  .muted { color: #5B6475; font-size: 14px; }
+</style>
+</head>
+<body class="loading">
+<header id="appHeader"></header>
+<main>
+
+  <div id="summary" class="sum"></div>
+
+  <section class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+      <h2>庫存警示與一鍵補貨</h2>
+      <div>
+        <button id="btnReplenishAll" class="secondary" type="button">全部低庫存一鍵產生請購單</button>
+      </div>
+    </div>
+    <p class="muted">系統即時比對「產品主檔」中<strong>現有庫存 &lt; 安全庫存</strong>的品項，點擊「一鍵補貨」將自動在<strong>請購單（requisitions）</strong>建立待審核補貨單。</p>
+    <div id="msg" class="msg"></div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>料號</th>
+            <th>品名</th>
+            <th>系統分類</th>
+            <th class="num">現有庫存</th>
+            <th class="num">安全庫存</th>
+            <th class="num">建議補貨量</th>
+            <th class="num">預估成本</th>
+            <th>狀態</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="list"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script type="module">
+import { requirePage, listData, setData, showMsg, esc, errorText, currentUser, currentProfile } from "./common.js";
+
+await requirePage();
+
+let lowItems = [];
+let allCount = 0;
+const $ = id => document.getElementById(id);
+const todayStr = () => new Date().toISOString().slice(0, 10);
+
+async function load() {
+  try {
+    const prods = await listData("products", "code");
+    allCount = prods.length;
+    lowItems = prods
+      .filter(p => Number(p.stock || 0) < Number(p.safety || 0))
+      .map(p => {
+        const stock = Number(p.stock || 0);
+        const safety = Number(p.safety || 0);
+        const suggestQty = Math.max(1, safety * 2 - stock);
+        const estCost = suggestQty * Number(p.stdCost || 0);
+        return { ...p, stock, safety, suggestQty, estCost };
+      });
+    render();
+  } catch (err) {
+    showMsg("msg", errorText(err), "err");
+  }
+}
+
+function render() {
+  const totalEst = lowItems.reduce((s, p) => s + p.estCost, 0);
+  $("summary").innerHTML = `
+    <div class="box">產品主檔總品項<b>${allCount} 項</b></div>
+    <div class="box ${lowItems.length > 0 ? "warn" : ""}">低於安全庫存<b>${lowItems.length} 項</b></div>
+    <div class="box">建議補貨預估總額<b>${totalEst.toLocaleString()} 元</b></div>
+  `;
+
+  $("btnReplenishAll").disabled = lowItems.length === 0;
+
+  $("list").innerHTML = lowItems.map(p => `<tr class="low">
+    <td><b>${esc(p.code)}</b></td>
+    <td>${esc(p.name)}</td>
+    <td>${esc(p.category || "")}</td>
+    <td class="num">${p.stock.toLocaleString()}</td>
+    <td class="num">${p.safety.toLocaleString()}</td>
+    <td class="num"><b>${p.suggestQty.toLocaleString()}</b> ${esc(p.unit || "個")}</td>
+    <td class="num">${p.estCost.toLocaleString()}</td>
+    <td><span class="tag low">低於安全庫存</span></td>
+    <td><button class="small" data-rep="${esc(p.code)}">一鍵補貨</button></td>
+  </tr>`).join("") || '<tr><td colspan="9">目前所有產品皆高於安全庫存，無須補貨 🎉</td></tr>';
+
+  document.querySelectorAll("[data-rep]").forEach(b => {
+    b.onclick = () => createPr([lowItems.find(x => x.code === b.dataset.rep)]);
+  });
+}
+
+async function createPr(items) {
+  if (!items.length || !items[0]) return;
+  const label = items.length === 1 ? `${items[0].code} ${items[0].name}` : `${items.length} 項低庫存品項`;
+  if (!confirm(`確定要為「${label}」自動產生請購單嗎？`)) return;
+
+  try {
+    const reqList = await listData("requisitions");
+    const datePart = todayStr().replace(/-/g, "");
+    const prefix = `PR-${datePart}-`;
+    const max = reqList
+      .filter(r => String(r.prNo).startsWith(prefix))
+      .map(r => parseInt(String(r.prNo).slice(prefix.length), 10) || 0)
+      .reduce((a, b) => Math.max(a, b), 0);
+    const prNo = prefix + String(max + 1).padStart(3, "0");
+
+    const prItems = items.map(p => ({
+      code: p.code,
+      name: p.name,
+      spec: p.spec || "",
+      unit: p.unit || "個",
+      qty: p.suggestQty,
+      price: Number(p.stdCost || 0),
+      subtotal: p.estCost
+    }));
+    const totalAmount = prItems.reduce((s, x) => s + x.subtotal, 0);
+    const needDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+
+    await setData("requisitions", prNo, {
+      prNo,
+      reqDate: todayStr(),
+      needDate,
+      dept: "倉管部",
+      reason: items.length === 1 ? `安全庫存警示自動補貨（${items[0].code}）` : "安全庫存警示批次自動補貨",
+      items: prItems,
+      totalAmount,
+      requesterName: currentProfile.name,
+      requesterEmail: currentUser.email,
+      status: "pending",
+      reviewedBy: "",
+      reviewNote: ""
+    });
+
+    showMsg("msg", `已成功產生補貨請購單：${prNo}，請至「請購單」頁面查看與審核！`, "ok");
+  } catch (err) {
+    showMsg("msg", errorText(err), "err");
+  }
+}
+
+$("btnReplenishAll").onclick = () => createPr(lowItems);
+
+load();
+</script>
+</body>
+</html>
