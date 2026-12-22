@@ -27,12 +27,18 @@ export const STATUS = { pending: "待審核", active: "啟用", disabled: "停�
 // 上方選單：新增一個功能頁，就在這裡加一行
 //   file：檔名   label：選單文字   roles：哪些角色看得到（null = 所有已核准的人）
 // ---------------------------------------------------------------
-export const PAGES = [
-  { file: "home.html",         label: "首頁",     roles: null },
-  { file: "customers.html",    label: "客戶主檔", roles: null },
-  { file: "products.html",     label: "產品主檔", roles: ["admin", "production"] },
-  { file: "requisitions.html", label: "請購單",   roles: null },
-  { file: "members.html",      label: "會員管理", roles: ["admin"] }
+
+  export const PAGES = [
+  { file: "home.html",             label: "首頁",         roles: null },
+  { file: "customers.html",        label: "客戶主檔",     roles: null },
+  { file: "products.html",         label: "產品主檔",     roles: ["admin", "production"] },
+  { file: "requisitions.html",     label: "請購單",       roles: null },
+  { file: "receiving.html",        label: "進貨驗收",     roles: null },
+  { file: "work-orders.html",      label: "工單管理",     roles: null },
+  { file: "shipments.html",        label: "出貨管理",     roles: null },
+  { file: "unshipped-orders.html", label: "未出貨訂單報表", roles: null },
+  { file: "stock-alerts.html",     label: "庫存警示與補貨", roles: null },
+  { file: "members.html",          label: "會員管理",     roles: ["admin"] }
 ];
 
 export let currentUser = null;      // Firebase 登入的使用者
